@@ -52,7 +52,7 @@ ALTFONT	EQU	$-DODATA$	;Non-zero: use downloaded font (alt charset)
 	DB	0	;Alt charset enable flag
 ALTFLAG	EQU	DODATA$+ALTFONT	;Absolute address of the flag
 
-CSRSHAD	DB	VDC_CSR_ON!6	;Shadow of R10 (cursor mode + start line)
+CSRSHAD	DB	VDC_CSR_ON+6	;Shadow of R10 (cursor mode + start line)
 R24SHAD	DB	20H	;Shadow of R24 (bit 7 = copy mode, kept 0)
 
 ;==============================================================================
@@ -443,7 +443,7 @@ CRSHOME	LD	HL,0
 ; Backspace and erase cursor
 BACKSPA	CALL	CRSBKSP
 	RET	Z
-	LD	C,'
+	LD	C,' '
 	JP	PUT_@
 
 ; Backspace cursor (returns Z if already at column 0, NZ if it moved)
@@ -536,7 +536,7 @@ DO_SC1	LD	B,VDC_COLS
     ; Clear the last row (characters and attributes)
 	LD	HL,VDC_COLS*(VDC_ROWS-1)
 	LD	BC,VDC_COLS
-	LD	A,'
+	LD	A,' '
 	CALL	VDC_FILL
 	LD	HL,VDC_ATTR_BASE+VDC_COLS*(VDC_ROWS-1)
 	LD	A,VDC_ATTR_NORMAL
@@ -560,7 +560,7 @@ CLREOL	PUSH	AF
 	SUB	C
 	LD	C,A
 	LD	B,0	;BC = cells left on the line
-	LD	A,'
+	LD	A,' '
 	CALL	VDC_FILL
 	LD	DE,VDC_ATTR_BASE
 	ADD	HL,DE
@@ -590,7 +590,7 @@ CLREOF	PUSH	AF
 	LD	A,B
 	OR	C
 	JR	Z,CLREOF1
-	LD	A,'
+	LD	A,' '
 	CALL	VDC_FILL
 	LD	DE,VDC_ATTR_BASE
 	ADD	HL,DE
