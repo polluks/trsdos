@@ -109,13 +109,12 @@ VDC_ATTRHIGH	EQU	20		;Attribute RAM start high
 VDC_ATTRLOW	EQU	21		;Attribute RAM start low
 VDC_VSCROLL	EQU	24		;Bit 7 = block copy (1) / fill (0), bit 5 = cursor rate
 VDC_CHRCOUNT	EQU	30		;Word count: writing it starts a block copy/fill
+VDC_MEMREFR	EQU	31		;VRAM data register (auto-increments update address)
 VDC_UDATA	EQU	31		;VRAM data register (auto-increments update address)
 VDC_BLKHIGH	EQU	32		;Block copy source address high
 VDC_BLKLOW	EQU	33		;Block copy source address low
-VDC_UDATA	EQU	31		;Auto-increment data register
 VDC_BLINK	EQU	34		;Blink rate
-VDC_REFRESH	EQU	36		;DRAM refresh cycles - NOT a text/attrib
-ute register!
+VDC_ATTR	EQU	36		;DRAM refresh cycles - NOT a text/attribute register!
 
 ; VDC RAM layout used by the driver (KERNAL default for 80x25 text)
 VDC_ATTR_BASE  EQU     0800H           ;Attribute RAM (same offsets as the character RAM)
