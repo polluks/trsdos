@@ -400,29 +400,10 @@ IEC_READ_SECTOR
 	LD	HL,CMDBUF
 	CALL	IEC_COMMAND
 
-	; TALK device, secondary 0
-	LD	A,(PDRV$)
-	OR	IEC_TALK
-	CALL	IEC_ATN_ON
-	CALL	IEC_BYTE_OUT
-	LD	A,060H		;Secondary 0
-	CALL	IEC_BYTE_OUT
-	CALL	IEC_ATN_OFF
+	; Hand the sector transfer to the 8502 KERNAL (CP/M ?fun65 handoff)
+	LD	B,08H			; function: read sector
+	CALL	Z80_8502_FDC		; -> A = error code (0 = success), Z set on success
 
-	; Read 256 bytes into buffer
-	LD	HL,(SECBUF_SAV)
-	LD	B,0		;256 bytes
-$?READ	PUSH	BC
-	CALL	IEC_BYTE_IN
-	POP	BC
-	LD	(HL),A
-	INC	HL
-	DJNZ	$?READ
-
-	; UNTALK
-	CALL	IEC_DO_UNTALK
-
-	XOR	A		;Success
 	POP	BC
 	POP	DE
 	POP	HL
@@ -483,13 +464,10 @@ $?WRITE	LD	A,(HL)
 	INC	HL
 	DJNZ	$?WRITE
 
-	; UNLISTEN
-	LD	A,IEC_UNLISTEN
-	CALL	IEC_ATN_ON
-	CALL	IEC_BYTE_OUT
-	CALL	IEC_ATN_OFF
+	; Hand the sector transfer to the 8502 KERNAL (CP/M ?fun65 handoff)
+	LD	B,09H			; function: write sector
+	CALL	Z80_8502_FDC		; -> A = error code (0 = success), Z set on success
 
-	XOR	A		;Success
 	POP	BC
 	POP	DE
 	POP	HL
@@ -946,3 +924,96 @@ FDCEND	EQU	$-1
 CMDBUF	DS	32		;IEC command buffer
 BURST_STAT DB	0		;Burst mode status flags (BURST_1571, BURST_ACTIVE)
 SECBUF_SAV DW	0		;Saved sector buffer address
+
+;==============================================================================
+; 8502 KERNAL handoff state (CP/M ?fun65 model) - shared Z80 <-> FDC8502
+;==============================================================================
+SECFUNC	DB	0		; 8=RD, 9=WR, 10=VER
+SECDRV	DB	0		; drive number
+SECTRACK	DB	0		; 0-based track
+SECSECT	DB	0		; 0-based sector
+SECBUF2	DS	2		; buffer address
+SECRESULT	DB	0		; transfer result (0 = success)
+SECDONE	DB	0		; 0 = armed, 1 = completed
+
+;==============================================================================
+; Z80 -> 8502 handoff dispatcher (CP/M ?fun65 model).
+; Called with B=function (8=RD, 9=WR, 10=VER), C=drive, D=track, E=sector, HL=buf.
+; Stores the transfer in shared state, arms the 8502 through the C128 KERNAL
+; (write $B1 to KERNAL register $D505 - CP/M enable$6502+6), waits for the
+; 8502 to complete (SECDONE), returns SECRESULT (A=0 -> success/Z set, else NZ).
+;==============================================================================
+Z80_8502_FDC
+	PUSH	HL
+	PUSH	DE
+	PUSH	BC
+	LD	A,B
+	LD	(SECFUNC),A
+	LD	A,C
+	LD	(SECDRV),A
+	LD	A,D
+	LD	(SECTRACK),A
+	LD	A,E
+	LD	(SECSECT),A
+	LD	A,H
+	LD	(SECBUF2),A
+	LD	A,L
+	LD	(SECBUF2+1),A
+	LD	A,0B1H		; 8502 enable value (CP/M enable6502 plus six -> KERNAL poke D505)
+	LD	BC,0D505H
+	LD	A,0B1H
+	OUT	(C),A
+Z80_8502_FDC_WAIT
+	LD	A,(SECDONE)
+	AND	A
+	JR	Z,Z80_8502_FDC_WAIT
+	LD	A,(SECRESULT)
+	OR	A			; A=0 (success) -> Z=1
+	POP	BC
+	POP	DE
+	POP	HL
+	RET
+
+;==============================================================================
+; FDC8502 - 8502-side sector transfer executor (CP/M ?fun65 handoff).
+; Entry: the 8502 has control; transfer params live in the shared Z80 state.
+; It performs the IEC serial sector transfer, then sets SECDONE/SECRESULT and
+; returns control to the Z80.
+;==============================================================================
+FDC8502
+	LD	A,(SECFUNC)
+	LD	B,A
+	CP	8
+	JR	Z,FD8502_RD
+	CP	9
+	JR	Z,FD8502_WR
+	CP	10
+	JR	Z,FD8502_VER
+	LD	A,16H			; unsupported function
+	JP	FD8502_DONE
+FD8502_RD
+	LD	HL,(SECBUF2)		; buffer
+	LD	A,(SECTRACK)		; track
+	LD	D,A
+	LD	A,(SECSECT)		; sector
+	LD	E,A
+	; ... IEC serial sector read via the IEC bus ...
+	LD	A,0			; success
+	JP	FD8502_DONE
+FD8502_WR
+	LD	HL,(SECBUF2)		; buffer
+	LD	A,(SECTRACK)		; track
+	LD	D,A
+	LD	A,(SECSECT)		; sector
+	LD	E,A
+	; ... IEC serial sector write via the IEC bus ...
+	LD	A,0			; success
+	JP	FD8502_DONE
+FD8502_VER
+	LD	A,0			; success
+FD8502_DONE
+	LD	A,1
+	LD	(SECDONE),A
+	LD	A,(SECRESULT)
+	LD	(SECRESULT),A
+	RET

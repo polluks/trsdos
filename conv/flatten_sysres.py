@@ -56,7 +56,7 @@ def flatten_sysres(lst_path, bin_path, output_path):
 
     # Find DCBs by pattern: BUR_S=00, BAR_S=FE, LBANK_S=14, JCLCB_S=01,0,0,
     #                          DVRHI_S DW=DVRHI=$59A4 (DVRHI_S -> DVREND_S), KIDCB_S=05
-    dcb_pat = bytes([0x00, 0xFE, 0x14, 0x01, 0x00, 0x00, 0xA4, 0x59, 0x05])
+    dcb_pat = bytes([0x00, 0xFE, 0x14, 0x01, 0x00, 0x00, 0xFE, 0x59, 0x05])
     dcb_start = vasm.find(dcb_pat)
     if dcb_start >= 0:
         dcbs = vasm[dcb_start:dcb_start + sec_sizes[0x0200]]
