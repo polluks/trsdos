@@ -75,19 +75,8 @@ VDC_INIT_END
 ;==============================================================================
 ; Display Pack Name and Version
 ;==============================================================================
-	LD	HL,PAKNAM$
-	LD	DE,PACKROW*80+PACKCOL+CRTBGN$
-	LD	BC,8
-	LDIR			;Move pack name
-	LD	C,8
-	INC	DE
-	INC	DE
-	LDIR			;Move date
-
-	INC	DE
-	INC	DE
-	LD	C,18
-	LD	HL,M2185
+	; (The VDC RAM is not memory-mapped: the pack name and date are written
+	;  through the VDC routines after the VDC has been initialized, below.)
 
 ;==============================================================================
 ; Initialize Hardware
@@ -172,26 +161,25 @@ $?VDCINIT
 	POP	BC
 	DJNZ	$?VDCINIT
 
-	; Clear VDC video RAM (fill with spaces)
-	LD	HL,0		;VRAM address 0
-	LD	DE,VDC_CRTSIZE	;Number of bytes to clear (2000)
-	VDC_SEL	VDC_UAHIGH
-	LD	A,H
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	LD	A,' '		;Space character
-	VDC_SEL	VDC_UDATA
-$?CLRVID
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	DEC	DE
-	LD	A,D
-	OR	E
-	JR	NZ,$?CLRVID
+	; Clear VDC video RAM: spaces in the character plane, normal attributes
+	LD	HL,0
+	LD	BC,VDC_CRTSIZE
+	LD	A,' '
+	CALL	VDC_FILL
+	LD	HL,VDC_ATTR_BASE
+	LD	BC,VDC_CRTSIZE
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
+
+	; Display pack name and date (8 characters each, date follows the name)
+	LD	HL,PAKNAM$
+	LD	DE,PACKROW*80+PACKCOL
+	LD	BC,8
+	CALL	VDC_WRBUF
+	LD	HL,PAKNAM$+8
+	LD	DE,PACKROW*80+PACKCOL+10
+	LD	BC,8
+	CALL	VDC_WRBUF
 
 	; Enable display
 	VDC_SEL	VDC_ATTR

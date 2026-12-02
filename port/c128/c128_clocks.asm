@@ -24,40 +24,11 @@ DOOLDDT	EQU	0		;Use new date method (LSDOS 6.3 style)
 TIMETBL	DB	60,60,24,30	;sec/min, min/hr, hr/day, ticks/30
 
 TIMTSK$
-	LD	A,(CRSAVE)	;If cursor not on
-	OR	A		;  then don't blink
+	; The cursor blinks in hardware (VDC R10 mode bits). This heartbeat runs
+	; from the NMI and must never touch the VDC: the selected register cannot
+	; be read back, so an interrupted VDC access by the main program would
+	; be corrupted.
 	LD	HL,VFLAG$	;Point to video flag
-	JR	Z,$?2
-
-	BIT	7,(HL)		;Check system inhibit
-	RES	7,(HL)		;Allow blink next time
-	JR	NZ,$?2
-	INC	(HL)		;Increment the counter
-	BIT	3,(HL)		;  & see if to 8
-	JR	Z,$?2
-	RES	3,(HL)		;Reset counter
-	BIT	6,(HL)		;Check if SOLID cursor
-	JR	Z,$?1
-	SET	5,(HL)		;Force SOLID mode
-$?1	; Cursor blink: we don't need to access VDC here
-	; The VDC handles cursor blinking via register 10
-	; Just toggle the cursor state flag
-	LD	A,(VFLAG$)
-	XOR	20H
-	LD	(VFLAG$),A
-	AND	20H
-	JR	Z,$?2
-	; Turn cursor on/off via VDC
-	PUSH	BC
-	PUSH	AF
-	VDC_SEL	VDC_ATTR
-	LD	BC,VDC_DATA
-	IN	A,(C)
-	XOR	20H		;Toggle cursor attribute
-	OUT	(C),A
-	POP	AF
-	POP	BC
-
 $?2	LD	IX,TIMETBL	;Point to data area
 	DEC	(IX+3)		;Count down by 1/50 sec
 	RET	NZ
@@ -111,8 +82,19 @@ TIMER1	INC	(HL)		;Bump time parm
 ;==============================================================================
 ; Clock Display
 ;==============================================================================
+CLKVRAM	EQU	69		;VRAM offset of the clock (row 0, col 69)
+CLKBUF	DS	8		;'HH:MM:SS' formatted by the heartbeat
+CLKPEND	DB	0		;Non-zero: CLKBUF not yet copied to the screen
+
+; Called from the heartbeat: format the time into CLKBUF only. The video
+; driver (CLKFLUSH) copies it to the VDC the next time it is entered.
 CLOCK
-	LD	HL,CRTBGN$+69	;Point to display CRT position
+	LD	HL,CLKBUF
+	CALL	@TIME
+	LD	A,1
+	LD	(CLKPEND),A
+	RET
+
 @TIME	LD	DE,TIME$+2	;Point to time$
 	LD	C,':'		;Set separator
 TIME1	LD	B,3		;Three fields

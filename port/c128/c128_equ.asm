@@ -119,11 +119,6 @@ VDC_ATTR_BLINK	EQU	08H		;Blink
 VDC_ATTR_BOLD	EQU	10H		;Bold
 VDC_ATTR_CSR	EQU	20H		;Cursor enable
 
-; VDC block move operation
-VDC_BLKCOPY	EQU	31		;Block copy (reg 31)
-VDC_BLKLOAD	EQU	32		;Block load (reg 32)
-VDC_BLKWRITE	EQU	33		;Block write (reg 33)
-
 ;==============================================================================
 ; VIC-II (6569/8564) - 40 Column Video & Memory Control
 ;==============================================================================
@@ -301,20 +296,18 @@ GRAN_SIZE	EQU	6		;Sectors per granule
 ; VDC Register Access Macros
 ;==============================================================================
 ; Select VDC register and write a value to it
+; Select a VDC register and wait until the VDC is ready (VDC_SELREG preserves
+; BC/DE/HL and polls status bit 7 before and after the select).
 VDC_SET	MACRO	REG, VAL
 	LD	A,REG
-	LD	BC,VDC_ADDR
-	OUT	(C),A
+	CALL	VDC_SELREG
 	LD	A,VAL
 	LD	BC,VDC_DATA
 	OUT	(C),A
 	ENDM
-
-; Select VDC register (address only)
 VDC_SEL	MACRO	REG
 	LD	A,REG
-	LD	BC,VDC_ADDR
-	OUT	(C),A
+	CALL	VDC_SELREG
 	ENDM
 
 	END

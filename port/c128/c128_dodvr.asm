@@ -1,116 +1,325 @@
 ;****************************************************************
-;* Filename: C128_DODVR.ASM					*
-;* Rev Date: 07 May 96						*
-;* Version : 1.0							*
+;* Filename: C128_DODVR.ASM                                     *
+;* Rev Date: 07 May 96                                          *
+;* Version : 1.1                                                *
 ;****************************************************************
-;* Commodore 128 VDC Video Driver for LSDOS 6.3.1L Port		*
+;* Commodore 128 VDC Video Driver for LSDOS 6.3.1L Port         *
 ;****************************************************************
-;*								*
-;* Replaces DODVR/ASM. Uses the 8563 VDC for 80-column		*
-;* display. The VDC is NOT memory-mapped; all access is		*
-;* through registers at $D600 (address) and $D601 (data).	*
-;*								*
-;* The VDC has 16K of internal VRAM forming a 80x25 or 80x50	*
-;* text display. Characters and attributes are separate.		*
-;*								*
+;*                                                              *
+;* Replaces DODVR/ASM. Uses the 8563 VDC for 80-column display. *
+;* The VDC is NOT memory-mapped; all access goes through the    *
+;* address/status register at $D600 and the data register at    *
+;* $D601 (use IN/OUT, and poll status bit 7 before every access).*
+;*                                                              *
+;* VRAM layout (KERNAL default):                                *
+;*   $0000-$07CF  80x25 character codes                         *
+;*   $0800-$0FCF  attribute bytes, same offsets as the chars:   *
+;*                bits 0-3 RGBI, 4 blink, 5 underline,          *
+;*                6 reverse, 7 alternate character set          *
+;*   $2000/$3000  standard / alternate character sets           *
+;*                                                              *
+;* Cursor: hardware cursor (R10 mode bits, R14/R15 position).   *
+;* Block scroll: VDC block copy (R24 bit 7, R32/R33, R18/R19,   *
+;* R30).  R36 is the DRAM refresh register and is never used.   *
+;*                                                              *
+;* The clock/heartbeat code must NOT touch the VDC (the select  *
+;* register cannot be read back). It formats the time into      *
+;* CLKBUF and sets CLKPEND; CLKFLUSH below copies it to the     *
+;* screen at the end of the next display call.                  *
 ;****************************************************************
-	SUBTTL	'<C128 VDC Video Driver>'
+	SUBTTL	'<C128
 	PAGE
-
-; Import hardware definitions
-
-;==============================================================================
-; VDC Register Access Macros
-;==============================================================================
-; Select VDC register and write value
-VDC_SET	MACRO	REG, VAL
-	LD	A,REG
-	LD	BC,VDC_ADDR
-	OUT	(C),A
-	LD	A,VAL
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	ENDM
-
-; Select VDC register
-VDC_SEL	MACRO	REG
-	LD	A,REG
-	LD	BC,VDC_ADDR
-	OUT	(C),A
-	ENDM
 
 ;==============================================================================
 ; Driver Data Area
 ;==============================================================================
-DODVR	JR	DOBGN		;Branch around linkage
-	DW	DOEND		;Last memory location used
+DODVR	JR	DOBGN	;Branch around linkage
+	DW	DOEND	;Last memory location used
 	DB	3,'$DO'
-	DW	DODCB$		;DCB used
-	DW	0		;Reserved
+	DW	DODCB$	;DCB used
+	DW	0	;Reserved
 
 DODATA$	EQU	$
 DO_MASK	EQU	$-DODATA$
-	DB	0		;Scroll protect (bits 0-2), tabs(3), ctl(4)
+	DB	0	;Scroll protect (bits 0-2), tabs(3), ctl(4)
 
-CURSOR	DW	0		;Cursor row,col (packed: row=H, col=L)
-CRSAVE	DB	20H		;Character under cursor (space default)
-CRSCHAR	DB	'_'		;Cursor character
-INVIDEO	DB	0		;Inverse video mask (0=normal, 80h=inverse)
-CURSTATE DB	0		;Cursor on/off state
-ALTFONT	EQU	$-DODATA$	;Non-zero: use downloaded font (block 3)
-	DB	0		;Alt charset enable flag
+CURSOR	DW	0	;Cursor row,col (row=H, col=L)
+CRSAVE	DB	20H	;Character under cursor (space default)
+CRSCHAR	DB	'_'	;Cursor character (unused: hardware cursor)
+INVIDEO	DB	0	;Inverse video mask (0=normal, 80h=inverse)
+CURSTATE	DB	0	;Cursor on/off state
+ALTFONT	EQU	$-DODATA$	;Non-zero: use downloaded font (alt charset)
+	DB	0	;Alt charset enable flag
+ALTFLAG	EQU	DODATA$+ALTFONT	;Absolute address of the flag
+
+CSRSHAD	DB	VDC_CSR_ON!6	;Shadow of R10 (cursor mode + start line)
+R24SHAD	DB	20H	;Shadow of R24 (bit 7 = copy mode, kept 0)
 
 ;==============================================================================
-; VDC Register Access Subroutines
+; Low level VDC access (every routine polls the ready bit itself)
 ;==============================================================================
 
-; Write to VDC register A with value in C
+; Wait until the VDC is ready. Needs BC = VDC_ADDR. Destroys A.
+VDC_RDY	IN	A,(C)
+	ADD	A,A	;Status bit 7 -> carry
+	JR	NC,VDC_RDY
+	RET
+
+; Select register A. Preserves BC, DE, HL; destroys AF.
+VDC_SELREG
+	PUSH	BC
+	PUSH	AF
+	LD	BC,VDC_ADDR
+	CALL	VDC_RDY
+	POP	AF
+	OUT	(C),A	;Select register
+	CALL	VDC_RDY
+	POP	BC
+	RET
+
+; Write C to VDC register A. Preserves BC, DE, HL.
 VDC_WRITE
 	PUSH	BC
-	LD	BC,VDC_ADDR
-	OUT	(C),A		;Select register
-	LD	A,C		;Value to write
+	CALL	VDC_SELREG
+	LD	A,C
 	LD	BC,VDC_DATA
-	OUT	(C),A		;Write value
+	OUT	(C),A
 	POP	BC
 	RET
 
-; Read VDC register A, result in A
+; Read VDC register A into A. Preserves BC, DE, HL.
 VDC_READ
 	PUSH	BC
-	LD	BC,VDC_ADDR
-	OUT	(C),A		;Select register
+	CALL	VDC_SELREG
 	LD	BC,VDC_DATA
-	IN	A,(C)		;Read value
+	IN	A,(C)
 	POP	BC
 	RET
 
-; Set VDC cursor position from (cursor_row, cursor_col)
-; Cursor is stored as row in H, col in L (matching TRS-80 convention)
-VDC_SETCURSOR
+; Set the VRAM update address to HL. Preserves BC, DE, HL; destroys AF.
+VDC_SETUA
+	PUSH	BC
+	LD	A,VDC_UAHIGH
+	CALL	VDC_SELREG
+	LD	BC,VDC_DATA
+	OUT	(C),H
+	LD	A,VDC_UALOW
+	CALL	VDC_SELREG
+	LD	BC,VDC_DATA
+	OUT	(C),L
+	POP	BC
+	RET
+
+; Select the VRAM data register (R31). Preserves BC, DE, HL; destroys AF.
+VDC_SELDAT
+	LD	A,VDC_UDATA
+	JP	VDC_SELREG
+
+; Write A to VRAM at the update address (R31 must be selected); the update
+; address auto-increments. Preserves BC and A.
+VDC_PUT	PUSH	BC
+	PUSH	AF
+	LD	BC,VDC_ADDR
+	CALL	VDC_RDY
+	POP	AF
+	LD	BC,VDC_DATA
+	OUT	(C),A
+	POP	BC
+	RET
+
+; Read VRAM at the update address into A (R31 must be selected).
+VDC_GET	PUSH	BC
+	LD	BC,VDC_ADDR
+	CALL	VDC_RDY
+	LD	BC,VDC_DATA
+	IN	A,(C)
+	POP	BC
+	RET
+
+; Fill BC bytes (>0) of VRAM starting at HL with A. Preserves HL, DE, BC.
+VDC_FILL
 	PUSH	HL
+	PUSH	DE
+	PUSH	BC
+	LD	D,A
+	CALL	VDC_SETUA
+	CALL	VDC_SELDAT
+VDC_FIL1	LD	A,D
+	CALL	VDC_PUT
+	DEC	BC
+	LD	A,B
+	OR	C
+	JR	NZ,VDC_FIL1
+	POP	BC
+	POP	DE
+	POP	HL
+	RET
+
+; Write BC bytes (>0) from (HL) to VRAM at DE. Preserves HL, DE, BC.
+VDC_WRBUF
+	PUSH	HL
+	PUSH	DE
+	PUSH	BC
+	EX	DE,HL
+	CALL	VDC_SETUA	;HL = VRAM address
+	EX	DE,HL
+	CALL	VDC_SELDAT
+VDC_WRB1	LD	A,(HL)
+	CALL	VDC_PUT
+	INC	HL
+	DEC	BC
+	LD	A,B
+	OR	C
+	JR	NZ,VDC_WRB1
+	POP	BC
+	POP	DE
+	POP	HL
+	RET
+
+; Read BC bytes (>0) from VRAM at DE into (HL). Preserves HL, DE, BC.
+VDC_RDBUF
+	PUSH	HL
+	PUSH	DE
+	PUSH	BC
+	EX	DE,HL
+	CALL	VDC_SETUA	;HL = VRAM address
+	EX	DE,HL
+	CALL	VDC_SELDAT
+VDC_RDB1	CALL	VDC_GET
+	LD	(HL),A
+	INC	HL
+	DEC	BC
+	LD	A,B
+	OR	C
+	JR	NZ,VDC_RDB1
+	POP	BC
+	POP	DE
+	POP	HL
+	RET
+
+; VDC block copy within VRAM: B bytes (1-255) from DE to HL.
+; Preserves all registers.
+VDC_COPY
 	PUSH	AF
 	PUSH	BC
-	LD	HL,(CURSOR)	;H=row, L=col
-	LD	A,H		;Row
-	LD	B,VDC_COLS	;80 cols per row
-	CALL	@MUL8		;A = row * 80
-	ADD	A,L		;Add column
-	LD	L,A		;Low byte of offset
-	LD	A,H
-	ADC	A,0		;High byte (carry)
-	LD	H,A
-	; HL now has cursor offset into VDC VRAM
-	VDC_SEL	VDC_CURHIGH
-	LD	BC,VDC_DATA
-	OUT	(C),H		;Cursor position high
-	VDC_SEL	VDC_CURLOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A		;Cursor position low
+	PUSH	DE
+	PUSH	HL
+	LD	A,(R24SHAD)
+	OR	80H	;Copy mode
+	LD	C,A
+	LD	A,VDC_VSCROLL
+	CALL	VDC_WRITE
+	EX	DE,HL	;HL = source
+	LD	A,VDC_BLKHIGH
+	LD	C,H
+	CALL	VDC_WRITE
+	LD	A,VDC_BLKLOW
+	LD	C,L
+	CALL	VDC_WRITE
+	EX	DE,HL	;HL = destination
+	CALL	VDC_SETUA
+	LD	A,VDC_CHRCOUNT
+	LD	C,B	;Byte count - starts the copy
+	CALL	VDC_WRITE
+	PUSH	BC
+	LD	BC,VDC_ADDR
+	CALL	VDC_RDY	;Wait until the copy has finished
+	POP	BC
+	LD	A,(R24SHAD)	;Back to fill mode (bit 7 = 0)
+	LD	C,A
+	LD	A,VDC_VSCROLL
+	CALL	VDC_WRITE
+	POP	HL
+	POP	DE
 	POP	BC
 	POP	AF
+	RET
+
+; Set the hardware cursor to (CURSOR). Preserves all registers.
+VDC_SETCURSOR
+	PUSH	AF
+	PUSH	BC
+	PUSH	HL
+	LD	HL,(CURSOR)
+	CALL	GET_VDC_OFFSET
+	LD	A,VDC_CURHIGH
+	LD	C,H
+	CALL	VDC_WRITE
+	LD	A,VDC_CURLOW
+	LD	C,L
+	CALL	VDC_WRITE
 	POP	HL
+	POP	BC
+	POP	AF
+	RET
+
+; Attribute byte for the current video mode -> A (no IX needed).
+CURATTR	LD	A,(INVIDEO)
+	AND	80H
+	LD	A,VDC_ATTR_NORMAL
+	JR	Z,CURATT1
+	OR	VDC_ATTR_REV
+CURATT1	PUSH	AF
+	LD	A,(ALTFLAG)
+	OR	A
+	JR	Z,CURATT2
+	POP	AF
+	OR	VDC_ATTR_ALT
+	RET
+CURATT2	POP	AF
+	RET
+
+; Store character C with attribute B in the cell at VRAM offset HL.
+; Preserves all registers except AF.
+PUTCELL	PUSH	HL
+	PUSH	DE
+	CALL	VDC_SETUA
+	CALL	VDC_SELDAT
+	LD	A,C
+	CALL	VDC_PUT
+	LD	DE,VDC_ATTR_BASE
+	ADD	HL,DE
+	CALL	VDC_SETUA
+	CALL	VDC_SELDAT
+	LD	A,B
+	CALL	VDC_PUT
+	POP	DE
+	POP	HL
+	RET
+
+; Advance HL and DE by one row (80 cells). Destroys A.
+ADV80	LD	A,L
+	ADD	A,VDC_COLS
+	LD	L,A
+	JR	NC,ADV801
+	INC	H
+ADV801	LD	A,E
+	ADD	A,VDC_COLS
+	LD	E,A
+	RET	NC
+	INC	D
+	RET
+
+; Flush the clock text prepared by the heartbeat to the screen.
+; Preserves all registers.
+CLKFLUSH
+	PUSH	AF
+	LD	A,(CLKPEND)
+	OR	A
+	JR	Z,CLKFL1
+	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	XOR	A
+	LD	(CLKPEND),A	;Clear first: a new tick sets it again
+	LD	HL,CLKBUF
+	LD	DE,CLKVRAM
+	LD	BC,8
+	CALL	VDC_WRBUF
+	POP	HL
+	POP	DE
+	POP	BC
+CLKFL1	POP	AF
 	RET
 
 ;==============================================================================
@@ -122,34 +331,35 @@ VDC_SETCURSOR
 
 ; Main driver entry
 DOBGN	LD	IX,DODATA$
-	JP	C,$?0_GET	;Go on 'GET' request
-	CALL	$?0		;Handle cursor normalization
+	JP	C,DO_GETCH	;Go on 'GET' request
 	PUSH	BC
-	LD	A,C		;Get char to display
+	LD	A,C	;Get char to display
 	BIT	4,(IX+DO_MASK)	;Display controls set?
-	JR	NZ,$?1A		;Go if so
-	OR	A		;Char a 0?
+	JR	NZ,DO_1A	;Go if so
+	OR	A	;Char a 0?
 	JP	Z,TGGLCTL	;Switch control display if so
-	CP	20H		;Video control character?
+	CP	20H	;Video control character?
 	JP	C,DO_CONTROL	;Go if control char
-$?1A	CP	0C0H		;Tab or special?
+DO_1A	CP	0C0H	;Tab or special?
 	JR	C,DONORM	;Go on normal characters
 	BIT	3,(IX+DO_MASK)	;Tabs or special chars?
 	JR	Z,DO_TABS	;Go if video tabs
 
 DONORM	CALL	DO_DSPCHAR	;Display the char
 	RES	4,(IX+DO_MASK)	;Turn off CTL bit
-DO_RET	POP	BC		;Get orig char
-	CP	A		;Clear status
+DO_RET	POP	BC	;Get orig char
+	CALL	VDC_SETCURSOR	;Hardware cursor follows (CURSOR)
+	CALL	CLKFLUSH	;Show a pending clock update
+	CP	A	;Clear status
 	RET
 
 ; Tab expansion (C0-FF)
-DO_TABS	SUB	0C0H		;Compute spaces
+DO_TABS	SUB	0C0H	;Compute spaces
 	JR	Z,DO_RET	;Forget if 0
-	LD	B,A		;Display requested number
-$?2	LD	C,' '
+	LD	B,A	;Display requested number
+DO_TAB1	LD	C,' '
 	CALL	DO_DSPCHAR
-	DJNZ	$?2
+	DJNZ	DO_TAB1
 	JR	DO_RET
 
 ;==============================================================================
@@ -158,65 +368,66 @@ $?2	LD	C,' '
 DO_CONTROL
 	LD	HL,DO_RET
 	PUSH	HL
-	CP	08H		;Backspace?
+	CP	08H	;Backspace?
 	JR	Z,BACKSPA
-	CP	0AH		;Linefeed?
+	CP	0AH	;Linefeed?
 	JR	Z,LINFEED
-	SUB	0DH		;Carriage return?
+	SUB	0DH	;Carriage return?
 	JP	Z,DOCON1
-	DEC	A		;Cursor on (0EH)?
+	DEC	A	;Cursor on (0EH)?
 	JR	Z,CRSON
-	DEC	A		;Cursor off (0FH)?
+	DEC	A	;Cursor off (0FH)?
 	JR	Z,CRSOFF
-	DEC	A		;Reverse video on (10H)?
+	DEC	A	;Reverse video on (10H)?
 	JR	Z,DO_INVERT_ENA
-	DEC	A		;Reverse video off (11H)?
+	DEC	A	;Reverse video off (11H)?
 	JR	Z,DO_INVERT_OFF
-	SUB	4		;Swap tab/alternate (12H)?
+	SUB	4	;Swap tab/alternate (12H)?
 	JR	Z,TGGLTAB
-	DEC	A		;Special/alternate (13H)?
+	DEC	A	;Special/alternate (13H)?
 	JR	Z,TGGLALT
-	DEC	A		;40 char mode (14H)?
+	DEC	A	;40 char mode (14H)?
 	JR	Z,SET40
-	DEC	A		;Cursor backspace (15H)?
+	DEC	A	;Cursor backspace (15H)?
 	JR	Z,CRSBKSP
-	DEC	A		;Cursor forward (16H)?
+	DEC	A	;Cursor forward (16H)?
 	JR	Z,CRSFRWD
-	DEC	A		;Cursor down (17H)?
+	DEC	A	;Cursor down (17H)?
 	JR	Z,CRSDOWN
-	DEC	A		;Cursor up (18H)?
+	DEC	A	;Cursor up (18H)?
 	JR	Z,CRSUP
-	DEC	A		;Cursor home (19H)?
+	DEC	A	;Cursor home (19H)?
 	JP	Z,CRSHOME
-	DEC	A		;Cursor BOL (1AH)?
+	DEC	A	;Cursor BOL (1AH)?
 	JP	Z,CRSBOL
-	DEC	A		;Clear to EOL (1BH)?
+	DEC	A	;Clear to EOL (1BH)?
 	JP	Z,CLREOL
-	DEC	A		;Clear to EOS (1CH)?
+	DEC	A	;Clear to EOS (1CH)?
 	JP	Z,CLREOF
 	XOR	A
 	RET
 
 ; Set cursor to BOL (Beginning of Line)
 CRSBOL	LD	HL,(CURSOR)
-	LD	L,0		;Col = 0
+	LD	L,0	;Col = 0
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
 	RET
 
-; Cursor on/off
-CRSON	LD	A,20H		;Enable cursor attribute
+; Cursor on/off: hardware cursor mode in R10 bits 6-5. R10 is kept in a
+; shadow byte so it never has to be read back.
+CRSON	LD	A,VDC_CSR_ON
 	JR	CSR_SET
-CRSOFF	XOR	A		;Disable cursor
+CRSOFF	LD	A,VDC_CSR_OFF
 CSR_SET	PUSH	BC
-	PUSH	AF
-	VDC_SEL	VDC_ATTR
-	LD	BC,VDC_DATA
-	IN	A,(C)
-	POP	HL		;H = new cursor attr
-	AND	0DFH		;Clear cursor enable
-	OR	H		;Set new state
-	OUT	(C),A
+	LD	B,A
+	LD	A,(CSRSHAD)
+	AND	1FH	;Keep the start scan line
+	OR	B
+	LD	(CSRSHAD),A
+	LD	C,A
+	LD	A,VDC_CURSTART
+	CALL	VDC_WRITE
 	POP	BC
 	RET
 
@@ -224,7 +435,7 @@ CSR_SET	PUSH	BC
 CRSHOME	LD	HL,0
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
-	; Reset to normal video
+    ; Reset to normal video
 	XOR	A
 	LD	(INVIDEO),A
 	RET
@@ -232,24 +443,25 @@ CRSHOME	LD	HL,0
 ; Backspace and erase cursor
 BACKSPA	CALL	CRSBKSP
 	RET	Z
-	LD	C,' '
+	LD	C,'
 	JP	PUT_@
 
-; Backspace cursor
+; Backspace cursor (returns Z if already at column 0, NZ if it moved)
 CRSBKSP	LD	HL,(CURSOR)
 	LD	A,L
 	OR	A
-	RET	Z		;Already at col 0
+	RET	Z	;Already at col 0
 	DEC	L
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
+	OR	1	;NZ = moved
 	RET
 
 ; Cursor forward
 CRSFRWD	LD	HL,(CURSOR)
 	LD	A,L
 	CP	VDC_COLS-1
-	RET	NC		;At edge
+	RET	NC	;At edge
 	INC	L
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
@@ -259,7 +471,7 @@ CRSFRWD	LD	HL,(CURSOR)
 CRSUP	LD	HL,(CURSOR)
 	LD	A,H
 	OR	A
-	RET	Z		;At top
+	RET	Z	;At top
 	DEC	H
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
@@ -277,157 +489,117 @@ CRSDOWN	LD	HL,(CURSOR)
 
 ; Linefeed
 DOCON1
-LINFEED	CALL	CRSBOL		;Move to BOL
+LINFEED	CALL	CRSBOL	;Move to BOL
 	LD	HL,(CURSOR)
 	LD	A,H
 	CP	VDC_ROWS-1
 	JR	Z,DO_SCROLL	;Scroll if at bottom
-	INC	H		;Move down
+	INC	H	;Move down
 	LD	(CURSOR),HL
 	CALL	VDC_SETCURSOR
 	RET
 
-; Scroll screen up one line
+; Scroll the screen up one line (rows below the scroll-protected top rows).
+; Character and attribute planes are moved with the VDC block copy.
 DO_SCROLL
+	PUSH	AF
 	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	LD	A,(DODATA$)
+	AND	7	;Protected top rows
+	LD	C,VDC_ROWS-1
+	LD	HL,0	;Destination = row 0
+	LD	DE,VDC_COLS	;Source = row 1
+	OR	A
+	JR	Z,DO_SC1
+	LD	B,A
+DO_SC0	CALL	ADV80	;Skip a protected row
+	DEC	C
+	DJNZ	DO_SC0
+DO_SC1	LD	B,VDC_COLS
+	CALL	VDC_COPY	;Character plane
 	PUSH	HL
 	PUSH	DE
-	; VDC block move: copy lines 1-24 to 0-23
-	; Set block copy source = VDC_COLS, destination = 0
-	; Block copy count = VDC_COLS * (VDC_ROWS-1)
-	; Block copy direction = forward (register 31)
-	VDC_SEL	VDC_BLKCOPY
-	; Block copy register format:
-	; Reg 31: Control (bit 7=1 for copy, bits 0-1 = src addr increment)
-	; Reg 32: Source low
-	; Reg 33: Source high
-	; Reg 34: Dest low
-	; Reg 35: Dest high
-	; Reg 30: Block length low
-	; Reg 31: Block length high (after writing len lo)
-	LD	A,0FFH		;Copy operation, no decrement
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Source = row 1 = VDC_COLS
-	VDC_SEL	32
-	LD	A,VDC_COLS&0FFH
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	33
-	XOR	A
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Dest = row 0 = 0
-	VDC_SEL	34
-	XOR	A
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	35
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Length = VDC_COLS * (VDC_ROWS - 1)
-	VDC_SEL	30
-	LD	A,VDC_COLS*(VDC_ROWS-1)&0FFH
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	31
-	LD	A,VDC_COLS*(VDC_ROWS-1)/256
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Clear last line: set update address to start of last row
-	LD	HL,VDC_COLS*(VDC_ROWS-1)
-	VDC_SEL	VDC_UAHIGH
 	LD	A,H
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Fill last line with spaces
-	LD	B,VDC_COLS
-	XOR	A		;Normal attribute
-CLR_LAST
-	PUSH	AF
-	VDC_SEL	VDC_ATTR
-	POP	AF
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	LD	A,' '
-	VDC_SEL	VDC_UDATA
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	DJNZ	CLR_LAST
+	ADD	A,VDC_ATTR_BASE/256
+	LD	H,A
+	LD	A,D
+	ADD	A,VDC_ATTR_BASE/256
+	LD	D,A
+	CALL	VDC_COPY	;Attribute plane
 	POP	DE
 	POP	HL
+	CALL	ADV80
+	DEC	C
+	JR	NZ,DO_SC1
+    ; Clear the last row (characters and attributes)
+	LD	HL,VDC_COLS*(VDC_ROWS-1)
+	LD	BC,VDC_COLS
+	LD	A,'
+	CALL	VDC_FILL
+	LD	HL,VDC_ATTR_BASE+VDC_COLS*(VDC_ROWS-1)
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
+	POP	HL
+	POP	DE
 	POP	BC
+	POP	AF
 	RET
 
 ; Clear to end of line
-CLREOL	PUSH	HL
+CLREOL	PUSH	AF
 	PUSH	BC
-	LD	HL,(CURSOR)
-	CALL	GET_VDC_OFFSET
-	; HL = offset in VDC VRAM
-	LD	A,VDC_COLS
-	SUB	L		;A = chars remaining on line
-	LD	B,A
-	; Position VDC write addr
+	PUSH	DE
 	PUSH	HL
-	VDC_SEL	VDC_UAHIGH
-	LD	A,H
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
+	LD	HL,(CURSOR)
+	CALL	GET_VDC_OFFSET	;HL = offset in VRAM
+	LD	A,(CURSOR)	;Column
+	LD	C,A
+	LD	A,VDC_COLS
+	SUB	C
+	LD	C,A
+	LD	B,0	;BC = cells left on the line
+	LD	A,'
+	CALL	VDC_FILL
+	LD	DE,VDC_ATTR_BASE
+	ADD	HL,DE
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
 	POP	HL
-	LD	A,' '		;Space
-CLREOL1
-	VDC_SEL	VDC_UDATA
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	DJNZ	CLREOL1
+	POP	DE
 	POP	BC
-	POP	HL
+	POP	AF
 	RET
 
 ; Clear to end of screen
-CLREOF	PUSH	HL
+CLREOF	PUSH	AF
 	PUSH	BC
+	PUSH	DE
+	PUSH	HL
 	LD	HL,(CURSOR)
-	CALL	GET_VDC_OFFSET
-	; HL = offset in VDC VRAM
-	PUSH	HL
-	VDC_SEL	VDC_UAHIGH
-	LD	A,H
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	POP	HL
-	; Calculate remaining chars
-	PUSH	HL
+	CALL	GET_VDC_OFFSET	;HL = offset in VRAM
+	LD	D,H
+	LD	E,L	;DE = offset
 	LD	HL,VDC_CRTSIZE
-	POP	DE
 	OR	A
-	SBC	HL,DE
+	SBC	HL,DE	;HL = cells left on the screen
 	LD	B,H
 	LD	C,L
-	LD	A,' '
-CLREOF1
-	VDC_SEL	VDC_UDATA
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	DEC	BC
+	EX	DE,HL	;HL = offset
 	LD	A,B
 	OR	C
-	JR	NZ,CLREOF1
+	JR	Z,CLREOF1
+	LD	A,'
+	CALL	VDC_FILL
+	LD	DE,VDC_ATTR_BASE
+	ADD	HL,DE
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
+CLREOF1	POP	HL
+	POP	DE
 	POP	BC
-	POP	HL
+	POP	AF
 	RET
 
 ; Reverse video enable/disable
@@ -452,127 +624,85 @@ TGGLTAB	LD	A,8
 	LD	(IX+DO_MASK),A
 	RET
 
-; Toggle alternate character set
-TGGLALT	LD	A,1		;Toggle alt charset in VDC
-	VDC_SEL	VDC_ATTR
-	LD	BC,VDC_DATA
-	IN	A,(C)
+; Toggle alternate character set (attribute bit 7 of the cells written next)
+TGGLALT	LD	A,(IX+ALTFONT)
 	XOR	1
-	OUT	(C),A
+	LD	(IX+ALTFONT),A
 	RET
 
-; Set 40 column mode (VDC always 80 cols, but we can simulate)
-SET40	; VDC is always 80 columns; ignore 40-col request
-	RET
+; Set 40 column mode (VDC always 80 cols, so ignore the request)
+SET40	RET
 
 ;==============================================================================
 ; GET request at cursor position
 ;==============================================================================
-$?0_GET
-	; Read character at current cursor position from VDC VRAM
+DO_GETCH
 	LD	HL,(CURSOR)
 	CALL	GET_VDC_OFFSET
-	; Set VDC read address
-	VDC_SEL	VDC_UAHIGH
-	LD	BC,VDC_DATA
-	OUT	(C),H
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Read character from current address (auto-increment)
-	VDC_SEL	VDC_UDATA
-	LD	BC,VDC_DATA
-	IN	A,(C)		;Read char data
+	CALL	VDC_SETUA	;Read address = cell at the cursor
+	CALL	VDC_SELDAT
+	CALL	VDC_GET	;Read character
 	LD	C,A
-	CP	A		;Set Z flag
+	CP	A	;Set Z flag
 	RET
 
 ;==============================================================================
-; Display a character at current cursor position
+; Display a character (C) at the cursor position and advance the cursor
 ;==============================================================================
 DO_DSPCHAR
-	LD	A,C		;Get character
-	PUSH	AF
-	; Position VDC cursor
-	LD	HL,(CURSOR)
-	CALL	GET_VDC_OFFSET
-	; Set VDC write address
-	VDC_SEL	VDC_UAHIGH
-	LD	A,H
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Write attribute (normal or reverse), add alt charset bit if enabled
-	VDC_SEL	VDC_ATTR
-	LD	A,(INVIDEO)
-	PUSH	AF
-	BIT	0,(IX+ALTFONT)	;Downloaded font selected?
-	JR	Z,DOATTR1
-	OR	VDC_ATTR_ALT	;Use downloadable font (block 3) for this cell
-DOATTR1	LD	BC,VDC_DATA
-	OUT	(C),A
-	POP	AF
-	; Write character
-	VDC_SEL	VDC_UDATA
-	POP	AF
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	; Advance cursor
+	PUSH	BC
+	CALL	PUT_@
+	POP	BC
 	LD	HL,(CURSOR)
 	INC	L
 	LD	A,L
 	CP	VDC_COLS
-	JR	C,$?1
-	; Wrap to next line
+	JR	C,DO_DSP1
+    ; Wrap to next line
 	LD	L,0
 	INC	H
 	LD	A,H
 	CP	VDC_ROWS
-	JR	C,$?1
-	DEC	H		;Stay on last row, will scroll
+	JR	C,DO_DSP1
+	DEC	H	;Stay on last row and scroll
 	CALL	DO_SCROLL
-$?1	LD	(CURSOR),HL
+DO_DSP1	LD	(CURSOR),HL
+	RET
+
+; Put character C (with the current attributes) at the cursor, no advance.
+PUT_@	PUSH	HL
+	PUSH	BC
+	LD	HL,(CURSOR)
+	CALL	GET_VDC_OFFSET
+	CALL	CURATTR
+	LD	B,A
+	CALL	PUTCELL
+	POP	BC
+	POP	HL
 	RET
 
 ;==============================================================================
 ; Calculate VDC VRAM offset from (row, col)
 ; Input: H = row, L = col
-; Output: HL = offset into VDC VRAM
+; Output: HL = offset into VDC VRAM (row*80 + col)
 ;==============================================================================
 GET_VDC_OFFSET
 	PUSH	BC
 	PUSH	DE
-	LD	D,H		;Save row
-	LD	E,L		;Save col
-	LD	H,0
-	LD	L,D		;HL = row
-	ADD	HL,HL		;*2
-	ADD	HL,HL		;*4
-	ADD	HL,HL		;*8
-	ADD	HL,HL		;*16
-	ADD	HL,HL		;*32
-	ADD	HL,HL		;*64
-	; HL = row * 64
-	PUSH	HL
-	LD	L,D
-	LD	H,0
-	ADD	HL,HL		;*2
-	ADD	HL,HL		;*4
-	ADD	HL,HL		;*8
-	ADD	HL,HL		;*16
-	POP	DE
-	ADD	HL,DE		;HL = row*80
+	LD	E,L	;E = col
+	LD	L,H
+	LD	H,0	;HL = row
+	LD	B,H
+	LD	C,L	;BC = row
+	ADD	HL,HL	;*2
+	ADD	HL,HL	;*4
+	ADD	HL,BC	;*5
+	ADD	HL,HL	;*10
+	ADD	HL,HL	;*20
+	ADD	HL,HL	;*40
+	ADD	HL,HL	;*80
 	LD	D,0
-	LD	A,E		;col
-	ADD	A,L
-	LD	L,A
-	ADC	A,H
-	SUB	L
-	LD	H,A
+	ADD	HL,DE	;+ col
 	POP	DE
 	POP	BC
 	RET
@@ -581,10 +711,10 @@ GET_VDC_OFFSET
 ; @VDCTL SVC Handler (video control functions)
 ;==============================================================================
 @_VDCTL
-	LD	A,9		;Check for VIDLINE (function 9)
+	LD	A,9	;Check for VIDLINE (function 9)
 	CP	B
 	JR	Z,VIDLIN
-	LD	A,43		;Prepare for error
+	LD	A,43	;Prepare for error
 	DEC	B
 	JR	Z,GET_@_ROWCOL	;Function 1: Get char at row,col
 	DEC	B
@@ -592,7 +722,7 @@ GET_VDC_OFFSET
 	DEC	B
 	JR	Z,@VDCTL3	;Function 3: Set cursor to H,L
 	DEC	B
-	JR	Z,ADDR_2_ROWCOL ;Function 4: Get cursor row,col
+	JR	Z,ADDR_2_ROWCOL	;Function 4: Get cursor row,col
 	DEC	B
 	JR	Z,VIDMOV1	;Function 5: User RAM to video
 	DEC	B
@@ -600,7 +730,7 @@ GET_VDC_OFFSET
 	DEC	B
 	JP	Z,SET_SCROLL	;Function 7: Set scroll protect
 	DEC	B
-	RET	NZ		;Function 8: Set cursor char
+	RET	NZ	;Function 8: Set cursor char
 	PUSH	HL
 	LD	HL,CRSCHAR
 	LD	A,(HL)
@@ -613,48 +743,29 @@ GET_VDC_OFFSET
 	CALL	VDC_SETCURSOR
 	RET
 
-; Put character at row,col (H=row, L=col, C=char)
+; Put character at row,col (H=row, L=col, C=char); the cursor does not move
 PUT_@_ROWCOL
 	PUSH	HL
 	PUSH	BC
-	LD	(CURSOR),HL	;Set cursor temporarily
 	CALL	GET_VDC_OFFSET	;HL = VDC offset
-	VDC_SEL	VDC_UAHIGH
-	LD	BC,VDC_DATA
-	OUT	(C),H
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_ATTR
-	LD	A,(INVIDEO)
-	LD	BC,VDC_DATA
-	OUT	(C),A
+	CALL	CURATTR
+	LD	B,A
+	CALL	PUTCELL	;C = char, B = attribute
 	POP	BC
-	VDC_SEL	VDC_UDATA
-	LD	A,C
-	LD	BC,VDC_DATA
-	OUT	(C),A
 	POP	HL
+	XOR	A
 	RET
 
 ; Get character at row,col (H=row, L=col)
 GET_@_ROWCOL
 	PUSH	HL
 	CALL	GET_VDC_OFFSET
-	VDC_SEL	VDC_UAHIGH
-	LD	BC,VDC_DATA
-	OUT	(C),H
-	VDC_SEL	VDC_UALOW
-	LD	A,L
-	LD	BC,VDC_DATA
-	OUT	(C),A
-	VDC_SEL	VDC_UDATA
-	LD	BC,VDC_DATA
-	IN	A,(C)		;Read character
+	CALL	VDC_SETUA
+	CALL	VDC_SELDAT
+	CALL	VDC_GET	;Read character
 	LD	C,A
 	POP	HL
-	CP	A		;Set Z flag
+	CP	A	;Set Z flag
 	RET
 
 ; Get cursor position as row,col
@@ -662,38 +773,48 @@ ADDR_2_ROWCOL
 	LD	HL,(CURSOR)
 	RET
 
-; Put character at cursor
-PUT_@
-	PUSH	BC
+; VIDLIN: Move one screen line between video and a user buffer.
+; H = row, DE = user buffer, C = 0: video -> user, else user -> video.
+VIDLIN	LD	A,H
+	CP	VDC_ROWS
+	JR	NC,PERR
+	LD	L,0	;Always start at col 0
+	PUSH	DE	;Save user buffer
+	CALL	GET_VDC_OFFSET	;HL = VRAM offset of the row start
+	POP	DE	;DE = user buffer
+	EX	DE,HL	;HL = user buffer, DE = VRAM offset
 	LD	A,C
-	LD	C,A
-	CALL	DO_DSPCHAR
-	POP	BC
+	OR	A
+	LD	BC,VDC_COLS
+	JR	Z,VIDLIN1	;Video to user
+	CALL	VDC_WRBUF	;User to video
+	EX	DE,HL
+	LD	DE,VDC_ATTR_BASE	;Reset the row's attributes
+	ADD	HL,DE
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
+	XOR	A
 	RET
-
-; VIDLIN: Move a line between video and user buffer
-VIDLIN	LD	L,0		;Always start at col 0
-	PUSH	DE		;Save user buffer
-	CALL	GET_VDC_OFFSET	;Get VDC offset for start of row
-	POP	HL		;Recover user buffer
-	RET	NZ
-	INC	C		;Check direction
-	DEC	C
-	JR	Z,MOVLIN	;To screen
-	EX	DE,HL		;Reverse direction
-MOVLIN	LD	BC,VDC_COLS
-	LDIR			;Use LDIR for block copy (works on Z80)
+VIDLIN1	CALL	VDC_RDBUF
 	XOR	A
 	RET
 
-; Video RAM to/from user buffer
-VIDMOVE	LD	A,H		;Check user buffer is valid
+; Video RAM to/from user buffer (HL = user buffer, video starts at offset 0).
+VIDMOVE	LD	A,H	;Check user buffer is valid
 	ADD	A,8
 	CP	24H+8
 	JR	C,PERR
-	EX	DE,HL
-VIDMOV1	LD	BC,VDC_CRTSIZE
-	LDIR
+	LD	DE,0
+	LD	BC,VDC_CRTSIZE
+	CALL	VDC_RDBUF	;Video to user
+	CP	A
+	RET
+VIDMOV1	LD	DE,0
+	LD	BC,VDC_CRTSIZE
+	CALL	VDC_WRBUF	;User to video
+	LD	HL,VDC_ATTR_BASE	;Normal attributes everywhere
+	LD	A,VDC_ATTR_NORMAL
+	CALL	VDC_FILL
 	CP	A
 	RET
 
