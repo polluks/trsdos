@@ -103,13 +103,25 @@ VDC_SALOW	EQU	13		;Display start address low
 VDC_CURHIGH	EQU	14		;Cursor position high
 VDC_CURLOW	EQU	15		;Cursor position low
 VDC_VSYNCPOS	EQU	16		;Vertical sync position
-VDC_CHRCOUNT	EQU	30		;Character counter
-VDC_MEMREFR	EQU	31		;Memory refresh / data register
 VDC_UAHIGH	EQU	18		;Update address high (VRAM offset)
 VDC_UALOW	EQU	19		;Update address low
+VDC_ATTRHIGH	EQU	20		;Attribute RAM start high
+VDC_ATTRLOW	EQU	21		;Attribute RAM start low
+VDC_VSCROLL	EQU	24		;Bit 7 = block copy (1) / fill (0), bit 5 = cursor rate
+VDC_CHRCOUNT	EQU	30		;Word count: writing it starts a block copy/fill
+VDC_UDATA	EQU	31		;VRAM data register (auto-increments update address)
+VDC_BLKHIGH	EQU	32		;Block copy source address high
+VDC_BLKLOW	EQU	33		;Block copy source address low
 VDC_UDATA	EQU	31		;Auto-increment data register
 VDC_BLINK	EQU	34		;Blink rate
-VDC_ATTR	EQU	36		;Attribute register
+VDC_REFRESH	EQU	36		;DRAM refresh cycles - NOT a text/attrib
+ute register!
+
+; VDC RAM layout used by the driver (KERNAL default for 80x25 text)
+VDC_ATTR_BASE  EQU     0800H           ;Attribute RAM (same offsets as the character RAM)
+VDC_ATTR_NORMAL        EQU     0FH     ;White (RGBI), no attribute bits
+VDC_CSR_ON     EQU     60H             ;R10 bits 6-5 = 11: blinking cursor
+VDC_CSR_OFF    EQU     20H             ;R10 bits 6-5 = 01: no cursor
 
 ; VDC attribute bits
 VDC_ATTR_ALT	EQU	01H		;Alternate character set
