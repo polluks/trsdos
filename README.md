@@ -20,7 +20,7 @@ The TRSDOS logo uses the [TRS-80 font](https://48k.ca/fonts.html).
 4. Boot sector detects 40/80-col mode, warns if 40-col, builds TRS-80 block glyphs in VDC alt charset.
 5. Boot sector writes JP `$8000` to Z80VEC (`$FFEE`), maps all-RAM bank 0, then switches to Z80 via VDCCFG (`$D505`) bit 0.
 6. Z80 boot (552 bytes, at `$8000`) initializes VDC 80×25 text + prints "C128 TRSDOS v0.2.0 - Z80 Boot" /
-   "Decompressing SYSRES...", then does a BACKWARD LDDR copy: HL=`$65AF` → DE=`$59AF`, BC=`$59B0`
+   "Decompressing SYSRES...", then does a FORWARD LDIR copy: HL=`$0C00` → DE=`$0000`, BC=`$59B0` (source is above the destination, so the overlapping move must run upward)
    (SYSRES_SIZE), moving SYSRES from `$0C00`–`$65AF` staging down to `$0000`–`$59AF`.
 7. Z80 boot jumps to SYSRES init at `$1E38` (SYSINIT does its own full VDC init).
 
@@ -102,7 +102,7 @@ trsdos/
 
 The TRSDOS system image is assembled from 16 source files via `conv/build_sysres.sh` (MRAS→vasm via
 `mras2vasm.pl`, then `flatten_sysres.py` into a flat image). Output: `build/sysres/sysres.bin` (29799 bytes,
-6 vasm sections; flat staging area `$0C00`–`$65AF` then LDDR to `$0000`–`$59AF`).
+6 vasm sections; flat staging area `$0C00`–`$65AF` then LDIR to `$0000`–`$59AF`).
 
 ## Releases
 
@@ -113,7 +113,7 @@ The TRSDOS system image is assembled from 16 source files via `conv/build_sysres
 
 - ✓ 8502 boot sector with C128 DISKHR autoboot (90 raw extra sectors staged)
 - ✓ 40/80 column detection with KERNAL warning
-- ✓ Z80 boot stub with C64-KERNAL-style IEC serial driver (byte in/out, U1 sector read) + backward LDDR
+- ✓ Z80 boot stub with C64-KERNAL-style IEC serial driver (byte in/out, U1 sector read) + forward LDIR
 - ✓ Flat SYSRES loading into place
 - ✓ D64 generation with correct BAM, byte-correct LS-DOS directory, and granules
 - ✓ CPC DSK (logical mirror) generation

@@ -13,7 +13,7 @@
 ; full sectors, no link/load-address header) starting at track 1 sector 1
 ; into RAM-0 at the given load address. We stage the flat SYSRES image at
 ; $0C00 (a region that avoids the boot-sector page $0B00 and the KERNAL's
-; zeropage/stack), then the Z80 boot stub LDDRs it down to $0000.
+; zeropage/stack), then the Z80 boot stub LDIRs it down to $0000.
 	DB	"CBM"		; $0B00-$0B02: signature
 	DW	$0C00		; $0B03-$0B04: load address (SYSRES staging = $0C00)
 	DB	0		; $0B05: bank 0
@@ -150,6 +150,14 @@ font_glyph:
 	LDA	rowbyte,Y
 	JSR	vdc_out
 	JSR	vdc_out
+	; Each VDC character cell is 16 bytes: pad the glyph with 8 blank scanlines
+	LDA	#0
+	LDY	#8
+font_pad:
+	JSR	vdc_out
+	DEY
+	BNE	font_pad
+	LDY	tval		; reload V: Y holds a row index here, not the glyph value
 	INY			; next glyph value
 	DEX
 	BNE	font_glyph

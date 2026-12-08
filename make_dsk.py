@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create a CPC DSK disk image with TRSDOS boot sector and SYSRES.
 
-Extended DSK format (CPCEMU compatible):
+Extended DSK format ("EXTENDED CPC DSK File", CPCEMU compatible):
 - 40 tracks, 1 side, 9 sectors/track, 512 bytes/sector
 - T0S0: Boot sector (512 bytes, loaded to $0000 by CPC firmware)
 - T0S1-T5S1: SYSRES flat image (45 sectors x 512 = 23040 bytes)
@@ -21,87 +21,81 @@ SEC_SIZE = 512
 SEC_SIZE_CODE = 2  # N=2 for 512 bytes
 
 # Track header constants
-GAP_FILLER = 0x4E
+GAP3_LENGTH = 0x4E
+FILLER_BYTE = 0xE5
+
+# LS-DOS logical mirror geometry (3 granules x 6 sectors = 18 x 256-byte
+# logical sectors per cylinder, mirrored into 512-byte physical sectors
+# starting at MIRROR_BASE_TRACK).
+LOGICAL_SECS_PER_CYL = lsdir.GRANS_PER_TRACK * lsdir.SECTORS_PER_GRAN
+MIRROR_BASE_CYL = 20
 
 def make_dsk_header(num_tracks=40, num_sides=1, sectors_per_track=None):
-    """Create extended DSK header (256 bytes).
+    """Create Extended CPC DSK disk information block (256 bytes).
+
+    Layout (EXTENDED CPC DSK File):
+      0x00-0x21  "EXTENDED CPC DSK File\r\nDisk-Info\r\n" (34 bytes)
+      0x22-0x2F  creator name (14 bytes)
+      0x30       number of tracks
+      0x31       number of sides
+      0x32-0x33  unused (0 in the extended format)
+      0x34...    high byte of each track's size (in 256-byte units, incl. the
+                 256-byte Track-Info block), one entry per track*side
 
     sectors_per_track: list of sector counts (len == num_tracks). If None,
     all tracks assume SECS_PER_TRACK. Per-track byte size = 256 header + n*512.
     """
     hdr = bytearray(256)
 
-    # Magic signature (34 bytes)
-    magic = b'MV - CPCEMU-DSK\x0d\x0aDisk-Info\x0d\x0a'
-    hdr[0:len(magic)] = magic
+    magic = b'EXTENDED CPC DSK File\r\nDisk-Info\r\n'
+    assert len(magic) == 34
+    hdr[0:34] = magic
+    hdr[0x22:0x30] = b'TRSDOS-make_dsk'[:14]
+    hdr[0x30] = num_tracks
+    hdr[0x31] = num_sides
 
-    # Unused byte (typically '0' or '1' or '2' for extended)
-    hdr[34] = ord('2')
-
-    # Number of tracks
-    hdr[35] = num_tracks
-
-    # Number of sides
-    hdr[36] = num_sides
-
-    # Track size table: size of each track in 256-byte blocks
     # Standard track: 256 header + 9 x 512 = 4864 bytes = 19 blocks.
     # Track 0 carries the boot sector (S0) plus 9 SYSRES sectors = 10 sectors
     # = 256 + 10*512 = 5376 bytes = 21 blocks.
-    for t in range(num_tracks):
+    for t in range(num_tracks * num_sides):
         n = SECS_PER_TRACK if sectors_per_track is None else sectors_per_track[t]
-        hdr[37 + t] = (256 + n * SEC_SIZE) // 256
+        hdr[0x34 + t] = (256 + n * SEC_SIZE) // 256
 
     return bytes(hdr)
 
 
 def make_track_header(track, side, sector_data_map):
-    """Create track info header (256 bytes).
+    """Create Track-Info block (256 bytes).
+
+    Layout:
+      0x00-0x0C  "Track-Info\r\n\0"
+      0x10       track number     0x11  side number
+      0x14       sector size code 0x15  number of sectors
+      0x16       GAP#3 length     0x17  filler byte
+      0x18...    sector info list, 8 bytes each:
+                 C, H, R, N, ST1, ST2, actual data length (16 bit LE)
 
     sector_data_map: dict mapping sector_number -> 512-byte data bytes
     """
     hdr = bytearray(256)
 
-    # Track info identifier
-    hdr[0] = 0x00
-    hdr[1] = 0x00
+    hdr[0:13] = b'Track-Info\r\n\x00'
+    hdr[0x10] = track
+    hdr[0x11] = side
+    hdr[0x14] = SEC_SIZE_CODE
+    hdr[0x15] = len(sector_data_map)
+    hdr[0x16] = GAP3_LENGTH
+    hdr[0x17] = FILLER_BYTE
 
-    # Track number
-    hdr[2] = track
-
-    # Side number
-    hdr[3] = side
-
-    # Data rate: 2 = DD/MFM
-    hdr[4] = 2
-
-    # Recording mode: 1 = MFM
-    hdr[5] = 1
-
-    # Sector size code
-    hdr[6] = SEC_SIZE_CODE
-
-    # Number of sectors on this track
-    n_sectors = len(sector_data_map)
-    hdr[7] = n_sectors
-
-    # Gap filler
-    hdr[8] = GAP_FILLER
-    hdr[9] = GAP_FILLER
-    hdr[10] = GAP_FILLER
-    hdr[11] = GAP_FILLER
-
-    # Sector info list (8 bytes per sector)
     for i, sec_num in enumerate(sorted(sector_data_map.keys())):
-        off = 12 + i * 8
-        hdr[off] = track       # C
-        hdr[off + 1] = side    # H
-        hdr[off + 2] = sec_num # R (1-based)
-        hdr[off + 3] = SEC_SIZE_CODE  # N
-        hdr[off + 4] = 1       # ST0 (no error)
-        hdr[off + 5] = 0       # ST1
-        hdr[off + 6] = 0       # ST2
-        hdr[off + 7] = 0       # GPA
+        off = 0x18 + i * 8
+        hdr[off] = track                    # C
+        hdr[off + 1] = side                 # H
+        hdr[off + 2] = sec_num              # R (1-based)
+        hdr[off + 3] = SEC_SIZE_CODE        # N
+        hdr[off + 4] = 0                    # ST1 (no error)
+        hdr[off + 5] = 0                    # ST2
+        struct.pack_into('<H', hdr, off + 6, SEC_SIZE)   # actual data length
 
     return bytes(hdr)
 
@@ -155,13 +149,27 @@ def make_dsk(boot_bin, sysres_bin, hello_cmd, trsmark_cmd, hello_asm, trsmark_as
     # granule = 6 x 256-byte sectors, 3 granules/cyl) so the GAT/HIT/dir
     # and file extents match what lsdir/@DIRRD/GETEXT decode on the C128.
     # Each 256-byte logical sector is written into one 512-byte DSK physical
-    # sector (first half, second half unused), at (cyl + lsec//9, lsec%9 + 1).
+    # sector (first half, second half unused), at track 20 + n//9, sector n%9 + 1 with n = (cyl-20)*18 + lsec.
     # This is a structural reference, not natively navigable on the CPC.
     # ------------------------------------------------------------------
     def place_logical(cyl, lsec, data256):
-        """Write a 256-byte logical sector into the 512-byte physical map."""
-        trk = cyl + lsec // SECS_PER_TRACK
-        sec = (lsec % SECS_PER_TRACK) + 1
+        """Write a 256-byte logical sector into the 512-byte physical map.
+
+        Injective mapping: linear logical index n = (cyl-20)*18 + lsec,
+        physical track 20 + n//9, sector n%9 + 1.  (The old
+        'cyl + lsec//9' mapping made cylinder N sectors 9-17 collide with
+        cylinder N+1 sectors 0-8.)
+        """
+        if not 0 <= lsec < LOGICAL_SECS_PER_CYL:
+            raise ValueError(f"logical sector {lsec} outside a "
+                             f"{LOGICAL_SECS_PER_CYL}-sector cylinder (cyl {cyl})")
+        n = (cyl - MIRROR_BASE_CYL) * LOGICAL_SECS_PER_CYL + lsec
+        trk = MIRROR_BASE_CYL + n // SECS_PER_TRACK
+        sec = (n % SECS_PER_TRACK) + 1
+        if trk >= NUM_TRACKS:
+            raise ValueError(f"logical sector (cyl {cyl}, {lsec}) maps beyond track {NUM_TRACKS-1}")
+        if sec in track_sectors.get(trk, {}):
+            raise ValueError(f"DSK sector collision at track {trk} sector {sec}")
         track_sectors.setdefault(trk, {})[sec] = bytes(data256).ljust(SEC_SIZE, b'\x00')
 
     ls_specs = []
@@ -180,7 +188,8 @@ def make_dsk(boot_bin, sysres_bin, hello_cmd, trsmark_cmd, hello_asm, trsmark_as
 
     for f in ls_specs:
         for (cyl, lsec), buf in lsdir.lay_granule_file(
-                f['data'], f['data_start_cyl'], f['data_start_gran']).items():
+                f['data'], f['data_start_cyl'], f['data_start_gran'],
+                LOGICAL_SECS_PER_CYL).items():
             place_logical(cyl, lsec, buf)
 
     _ls_sectors, _ls_meta = lsdir.build_directory(ls_specs, sector_writer=None)

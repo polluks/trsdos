@@ -276,11 +276,15 @@ def make_d64(boot_sector_bin, z80_boot_bin, sysres_bin, hello_bin, hello_asm_bin
     hello_asm_raw = bytearray(256 * 4)  # up to 4 sectors
     src = hello_asm_bin
     off = 0
-    trk, sec = 7, 1
+    hello_asm_start_sec = max(1, len(hello_secs))   # behind HELLO/CMD
+    trk, sec = 7, hello_asm_start_sec
     while off < len(src):
         chunk = src[off:off + 256]
         chunk = chunk.ljust(256, b'\x00')
-        d64[track_sector_to_offset(trk, sec):][:256] = chunk
+        assert sec not in usage.get(trk, set()), \
+            f"raw copy collides with used sector T{trk}S{sec}"
+        off_ts = track_sector_to_offset(trk, sec)
+        d64[off_ts:off_ts + 256] = chunk
         usage.setdefault(trk, set()).add(sec)
         off += 256
         sec += 1
@@ -293,7 +297,10 @@ def make_d64(boot_sector_bin, z80_boot_bin, sysres_bin, hello_bin, hello_asm_bin
     trsmark_secs = []
     for i in range(0, len(trsmark_bin), 256):
         chunk = trsmark_bin[i:i + 256].ljust(256, b'\x00')
-        d64[track_sector_to_offset(trk, sec):][:256] = chunk
+        assert sec not in usage.get(trk, set()), \
+            f"raw copy collides with used sector T{trk}S{sec}"
+        off_ts = track_sector_to_offset(trk, sec)
+        d64[off_ts:off_ts + 256] = chunk
         usage.setdefault(trk, set()).add(sec)
         trsmark_secs.append((trk, sec))
         sec += 1
@@ -316,14 +323,14 @@ def make_d64(boot_sector_bin, z80_boot_bin, sysres_bin, hello_bin, hello_asm_bin
     # the D64 writes to the CBM sectors directly.
     ls_specs = []
     _runs = []
-    if hello_data:
-        _runs.append(('HELLO', 'CMD', 0x10, hello_data, 21, 0))
-    if trsmark_data:
-        _runs.append(('TRSMARK', 'CMD', 0x10, trsmark_data, 22, 0))
-    if hello_asm_data:
-        _runs.append(('HELLO', 'ASM', 0x10, hello_asm_data, 23, 0))
-    if trsmark_asm_data:
-        _runs.append(('TRSMARK', 'ASM', 0x10, trsmark_asm_data, 24, 0))
+    if hello_bin:
+        _runs.append(('HELLO', 'CMD', 0x10, hello_bin, 21, 0))
+    if trsmark_bin:
+        _runs.append(('TRSMARK', 'CMD', 0x10, trsmark_bin, 22, 0))
+    if hello_asm_bin:
+        _runs.append(('HELLO', 'ASM', 0x10, hello_asm_bin, 23, 0))
+    if trsmark_asm_bin:
+        _runs.append(('TRSMARK', 'ASM', 0x10, trsmark_asm_bin, 24, 0))
 
     for name, ext, attrs, data, c, g in _runs:
         ls_specs.append(dict(name=name, ext=ext, attrs=attrs, data=data,
@@ -363,7 +370,7 @@ def make_d64(boot_sector_bin, z80_boot_bin, sysres_bin, hello_bin, hello_asm_bin
     print(f"  SYSRES (flat, extra sectors): tracks 1-{sysres_sectors[-1][0]}, s{min(s for _,s,_ in sysres_sectors)}-s{max(s for _,s,_ in sysres_sectors)}, {n_sysres_sectors} sectors ({len(sysres_bin)} bytes staged at $0C00, copied to $0000)")
     print(f"  Z80 boot (PRG): track 6, sectors 0-{n_z80_sectors-1} ({len(z80_boot_bin)} bytes)")
     print(f"  HELLO/CMD: track 7, sector 0, {len(hello_secs)} sector(s) (TRSDOS-only)")
-    print(f"  HELLO/ASM: track 7, sector 1-{hello_asm_end_sec-1} (TRSDOS-only)")
+    print(f"  HELLO/ASM: track 7, sector {hello_asm_start_sec}-{hello_asm_end_sec-1} (TRSDOS-only)")
     print(f"  TRSMARK/CMD: track 7, sectors {trsmark_secs[0][1]}..{trsmark_end_sec-1}, {len(trsmark_secs)} sector(s) ({len(trsmark_bin)} bytes) (TRSDOS-only)")
     print(f"  BAM: track 18, sector 0")
     return True

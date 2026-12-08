@@ -33,7 +33,7 @@ make -C /tmp/vasm SYNTAX=oldstyle CPU=z80    # build vasm Z80 from source
 3. KERNAL auto-loads Z80BOOT PRG (from T6S0–T6S2) → $8000 (load addr in PRG header)
 4. Boot sector detects 40/80-col mode, warns if 40-col, builds TRS-80 block glyphs in VDC alt charset
 5. Boot sector writes JP $8000 to Z80VEC ($FFEE), maps all-RAM bank 0, then switches to Z80 via VDCCFG ($D505) bit 0
-6. Z80 boot (552 bytes at $8000) initializes VDC 80×25 text + prints "C128 TRSDOS v0.2.0 - Z80 Boot" / "Decompressing SYSRES...", then does a BACKWARD LDDR copy: HL=$65AF → DE=$59AF, BC=$59B0 (SYSRES_SIZE), moving SYSRES from $0C00–$65AF staging down to $0000–$59AF
+6. Z80 boot (552 bytes at $8000) initializes VDC 80×25 text + prints "C128 TRSDOS v0.2.0 - Z80 Boot" / "Decompressing SYSRES...", then does a FORWARD LDIR copy: HL=$0C00 → DE=$0000, BC=$59B0 (SYSRES_SIZE), moving SYSRES from $0C00–$65AF staging down to $0000–$59AF (source > destination, so LDIR, not LDDR; stack is at $8000, outside the staging area)
 7. Z80 boot jumps to SYSRES init at $1E38 (SYSINIT does its own full VDC init)
 
 NOTE: This replaces the old Z80 IEC/slow-serial loader (cancelled — see Current Issue). No Z80 I/O to the drive occurs at all now.
@@ -43,7 +43,7 @@ NOTE: This replaces the old Z80 IEC/slow-serial loader (cancelled — see Curren
 | File | Role |
 |------|------|
 | `boot_sector.s` | 8502 boot sector, loaded to $0B00, DISKHDR requests 90 extra sectors, KERNAL auto-loads Z80BOOT PRG |
-| `z80_boot.asm` | Z80 boot stub at $8000 (loaded as Z80BOOT PRG), VDC display, backward LDDR copy of SYSRES, JP SYSINIT |
+| `z80_boot.asm` | Z80 boot stub at $8000 (loaded as Z80BOOT PRG), VDC display, forward LDIR copy of SYSRES, JP SYSINIT |
 | `boot_cpc.asm` | CPC boot sector (Z80, T0S0, 344 bytes), FDC reads 45 SYSRES sectors into $6000, relocator LDIRs to $0000, JP $1E38 |
 | `make_dsk.py` | Creates 40-track (9 sectors/track, 512B) CPC DSK: boot at T0S0 + 45 SYSRES sectors in boot read order + a byte-correct LS-DOS directory (logical mirror of the D64 layout) |
 | `trsmark.asm` | CPU-speed benchmark as a TRSDOS .CMD (raw Z80 at ORG 3000H; wrapped by make_cmd.py). Auto-detects Model I / C128 / CPC and shows a speed ruler. |
@@ -129,7 +129,7 @@ Current sector usage:
 - Track 23: S0-?=HELLO/ASM stored in LS-DOS granule format
 - Track 24: S0-S17=TRSMARK/ASM granule 0-2 (18 sectors) + Track 25: S0-S5=granule 3 (4 granules total, 5601 bytes, spills onto cyl 25)
 
-SYSRES in memory: staged $0C00-$65AF (90 sectors), then LDDR-copied to $0000-$59AF (22960 bytes)
+SYSRES in memory: staged $0C00-$65AF (90 sectors), then LDIR-copied to $0000-$59AF (22960 bytes)
 
 ### LS-DOS on-disk directory (byte-correct reference, NOT natively operable)
 
@@ -170,7 +170,7 @@ not something `RUN HELLO` can open on the emulated disk today.
 **CPC DSK mirror:** `make_dsk.py` writes the same byte-correct LS-DOS directory
 onto the CPC DSK as a *logical* mirror. Each 256-byte logical sector at
 (cyl, lsec) is placed into a 512-byte DSK physical sector at
-track `cyl + lsec//9`, sector `(lsec%9) + 1` (first half). The GAT/HIT/dir,
+track `20 + n//9`, sector `(n%9) + 1` with `n = (cyl-20)*18 + lsec` (first half). The GAT/HIT/dir,
 dir cyl 20, file granule extents, and GAT alloc map are therefore byte-identical
 to the D64's; `make check` validates them via `check_dsk.py` through the same
 decode paths. It is likewise not natively navigable on the CPC (the CPC port's
@@ -220,11 +220,11 @@ port/cpc/cpc_lowcore.asm + cpc_sysres.asm).  The boot-side LBOOT now loads
   | 4300H | 5735 | 4300-5967 | Boot code + IEC driver |
 
 ### Current Status — D64 Builds Correctly
-- Boot chain: 8502 DISKHDR → KERNAL loads 90 raw SYSRES sectors to $0C00 → KERNAL loads Z80BOOT to $8000 → Z80 stub LDDR-copies to $0000-$59AF → JP $1E38
+- Boot chain: 8502 DISKHDR → KERNAL loads 90 raw SYSRES sectors to $0C00 → KERNAL loads Z80BOOT to $8000 → Z80 stub LDIR-copies to $0000-$59AF → JP $1E38
 - SYSRES init at $1E38 verified (starts with `DI`, sets up NMI, copies data, initializes CIA#1)
 - SVC table at $0100, dispatch at $0326, page 0 vectors all present
 - HELLO/CMD at T7S0, HELLO/ASM at T7S1-S7 + **LS-DOS on-disk directory** at T20(S0 GAT, S1 HIT, S2+ dir) with HELLO/CMD (T21), TRSMARK/CMD (T22), HELLO/ASM (T23), TRSMARK/ASM (T24 S0-17 + T25 S0-5, 4 granules) in granule format
-- **CPC DSK mirrors the same LS-DOS directory** (logical mirror: 256-byte logical sectors → 512-byte physical sectors at track `cyl+lsec//9`, sector `(lsec%9)+1`) so the GAT/HIT/dir/GAT-alloc/file extents match the D64 byte-for-byte
+- **CPC DSK mirrors the same LS-DOS directory** (logical mirror: 256-byte logical sectors → 512-byte physical sectors at track `20+n//9`, sector `(n%9)+1`, `n=(cyl-20)*18+lsec`) so the GAT/HIT/dir/GAT-alloc/file extents match the D64 byte-for-byte
 - D64 has all 90 SYSRES sectors, proper BAM, directory (only Z80BOOT visible to CBM DOS)
 - `make check` validates the full chain: boot DISKHDR ($0C00/0/90), sequential block-read == boot_sysres.bin, Z80BOOT dir entry → T6S0 load $8000, PRG chain == z80_boot.bin, no overlap with SYSRES range; plus the LS-DOS GAT env, HIT hashes, HELLO dir record (attrs/name/ext/extent), and granule-0 data on T21 == hello.cmd
 
@@ -254,3 +254,28 @@ port/cpc/cpc_lowcore.asm + cpc_sysres.asm).  The boot-side LBOOT now loads
 
 ### Future Work (not started)
 - **Support real MFM disks in 1571.** The 1571 can also read/write MFM (double-sided, 40-track, 512-byte/sector) media in native mode — the format used for CP/M disks. Today the C128 boot image is GCR D64 (256-byte sectors read raw by the 8502 KERNAL); only the CPC DSK is MFM. A future path would produce a true MFM 1571 disk image (e.g., D71-style: 512-byte physical sectors, dir cyl geometry per TRSDOS `SECTRS/GRAN`), giving a C128 TRSDOS disk that reads natively as MFM with the 1571's own format rather than as GCR. This nests under the existing "make on-disk TRSDOS I/O work" goal (8502-KERNAL IEC handoff), since boot-time 8502 KERNAL block-reads are GCR-specific.
+
+## Banking / MMU (C128)
+
+- `$FF00` = CR (also `$D500`). `$FF01-$FF04` are LCRA-D: writing ANY value there loads CR from PCRA-D (`$D501-$D504`); they do not take block numbers. There is no `$FF05` register.
+- CR bits: 7-6 RAM bank (applies to ALL non-common RAM), 5-4 `$C000-$FFFF`, 3-2 `$8000-$BFFF`, 1 `$4000-$7FFF`, 0 I/O. All RAM + I/O visible = `$3E` (bank 0) / `$7E` (bank 1).
+- Common RAM (RCR `$D506`) is at most 16K at the bottom and 16K at the top and always comes from bank 0. A "swap only the upper 32K" bank model (LS-DOS Model 4 style) therefore cannot be mapped directly while the 22K SYSRES must stay resident.
+- Current state: only bank 0 is supported (`BAR$ = $FE`, `@BANK` returns "device not available" for banks 1-7). Real banking needs a design decision (e.g. copy-swap of the upper 32K via common RAM).
+
+## VDC video driver (C128_DODVR)
+
+- The VDC is not memory-mapped. Every access = select register at `$D600`, poll status bit 7 (ready), then read/write `$D601`. The currently selected register cannot be read back, so NOTHING interrupt-driven (NMI heartbeat) may touch the VDC.
+- Layout used: chars `$0000-$07CF`, attributes `$0800-$0FCF` (same offsets; bit 7 = alt charset, 6 = reverse, 5 = underline, 4 = blink, 0-3 = RGBI), charsets `$2000`/alt `$3000` (16 bytes per glyph, 8 used).
+- Cursor = hardware cursor: mode in R10 bits 6-5 (shadow `CSRSHAD`, never read back), position R14/R15. Scroll = block copy (R24 bit 7, R32/R33 source, R18/R19 destination, R30 count) for the character and the attribute plane.
+- R31 = VRAM data port, R30 = block word count, R36 = DRAM refresh. R36 must never be used as an "attribute" or "cursor" register.
+- The clock is formatted into `CLKBUF` by the heartbeat and copied to the screen by `CLKFLUSH` at the end of the next `$DO` call.
+- Helper routines (all poll ready): `VDC_SELREG`, `VDC_WRITE`, `VDC_READ`, `VDC_SETUA`, `VDC_SELDAT`, `VDC_PUT`, `VDC_GET`, `VDC_FILL`, `VDC_WRBUF`, `VDC_RDBUF`, `VDC_COPY`.
+
+## Keyboard driver (C128_KIDVR)
+
+- Main 8x8 matrix as on the C64: select a column by writing a ONE-HOT, ACTIVE-LOW mask to CIA1 PRA (`$FE,$FD,...`), read the rows from PRB (0 = pressed). CIA1 DDRA = `$FF`, DDRB = `$00`.
+- `KISCAN` returns Z + A = key code on a new press or an auto-repeat, NZ + A = 0 otherwise. Modifiers (SHIFT, CTRL, C=) are recomputed from the matrix on every scan. CAPS is a state bit (default on: SHIFT gives lower case).
+- Keymaps are `KEYMAP_UN` / `KEYMAP_SH`, index = column*8 + row bit. `<-` returns ESC, CRSR-R/D return `09H`/`0AH`, shifted `08H`/`5BH`, HOME = `1FH`, STOP = `80H` (BREAK, also sets `KFLAG$` bit 0), F1-F8 = `81H-88H`.
+- NOT scanned: the extra C128 keys (ESC, TAB, ALT, HELP, keypad, cursor block, CAPS LOCK, 40/80). They are read through VIC `$D02F` (K0-K2) and are still to do.
+- Type-ahead ring buffer `TYPBUF` ($FF80): +0 busy, +1 PUT, +2 GET, data at +3 (indices 0-80).
+- Boot keys (`c128_sysinit.asm`): `D` = debugger, RUN/STOP held = skip AUTO.

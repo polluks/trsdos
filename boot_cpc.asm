@@ -5,9 +5,9 @@
 ;==============================================================================
 ; CPC Hardware I/O
 ;==============================================================================
-FDC_DATA    EQU 0FB7EH
-FDC_STATUS  EQU 0FB7FH
-FDC_CTRL    EQU 0FB7AH     ; drive/motor control
+FDC_STATUS  EQU 0FB7EH     ; uPD765 main status register (read)
+FDC_DATA    EQU 0FB7FH     ; uPD765 data register (read/write)
+FDC_CTRL    EQU 0FA7EH     ; motor control (bit 0 = motor on)
 
 ;==============================================================================
 ; CPC Firmware Jumpblock
@@ -112,7 +112,7 @@ RELOC_END:
 FDC_INIT:
     ; Turn on motor, select drive A, side 0
     LD  BC,FDC_CTRL
-    LD  A,00000011B     ; motor on, drive A selected
+    LD  A,00000001B     ; motor on (bit 0; the CPC has no other bits here)
     OUT (C),A
     ; Delay for motor spin-up (~0.5s)
     LD  HL,0
@@ -162,9 +162,11 @@ FDC_SEND:
 ; FDC: Receive byte in A
 ;==============================================================================
 FDC_RECV:
+    PUSH BC            ; callers use B as DJNZ counter (rd1/rd2)
     CALL FDC_WAIT_RECV
     LD  BC,FDC_DATA
     IN  A,(C)
+    POP  BC
     RET
 
 ;==============================================================================
@@ -228,6 +230,8 @@ sk2_dly:
     ; Read Data command (MFM)
     LD  A,46H          ; Read Data, MFM
     CALL FDC_SEND
+    XOR  A             ; HD/US: head 0, drive 0 (parameter byte 1 of 8)
+    CALL FDC_SEND
     LD  A,D            ; track (C)
     CALL FDC_SEND
     XOR  A             ; head 0 (H)
@@ -257,16 +261,28 @@ rd2:
     INC  HL
     DJNZ rd2
 
-    ; Read 7 result bytes
+    ; Read 7 result bytes and fold the error bits into E.
+    ; The CPC has no TC line, so a successful single-sector read normally
+    ; ends with ST0 IC=01 and ST1 EN=1 (end of cylinder) - those are NOT
+    ; errors and are masked out.
     CALL FDC_RECV      ; ST0
+    AND  098H          ; IC=10/11, EC, NR
+    LD   E,A
     CALL FDC_RECV      ; ST1
+    AND  037H          ; DE, OR, ND, NW, MA  (EN=80H is expected)
+    OR   E
+    LD   E,A
     CALL FDC_RECV      ; ST2
+    AND  033H          ; DD, WC, BC, MD
+    OR   E
+    LD   E,A
     CALL FDC_RECV      ; C (track)
     CALL FDC_RECV      ; H (head)
     CALL FDC_RECV      ; R (sector)
     CALL FDC_RECV      ; N (size)
 
-    XOR  A             ; success
+    LD   A,E
+    OR   A             ; Z = success, NZ = error
     RET
 
 ;==============================================================================
